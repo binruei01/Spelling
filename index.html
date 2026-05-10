@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="referrer" content="no-referrer">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>英文拼字聽力挑戰賽</title>
+    <style>
+        :root {
+            --primary: #4a90e2;
+            --secondary: #9b59b6;
+            --accent: #e67e22;
+            --success: #2ecc71;
+            --bg: #f5f7fa;
+            --dark: #34495e;
+        }
+        body { font-family: "Microsoft JhengHei", sans-serif; text-align: center; background: var(--bg); padding: 20px; color: #333; }
+        .container { max-width: 600px; margin: auto; background: white; padding: 30px; border-radius: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
+        .hidden { display: none; }
+        
+        button { padding: 12px 24px; font-size: 16px; cursor: pointer; border-radius: 50px; border: none; background: var(--primary); color: white; margin: 10px; transition: 0.3s; }
+        button:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0,0,0,0.1); opacity: 0.9; }
+        #audio-btn { background: var(--secondary); font-weight: bold; }
+        
+        input { padding: 15px; font-size: 18px; width: 85%; margin: 10px 0; border: 2px solid #ddd; border-radius: 12px; text-align: center; outline: none; }
+        input:focus { border-color: var(--primary); }
+        
+        .hint { letter-spacing: 6px; font-size: 32px; color: #444; margin: 20px 0; font-weight: bold; min-height: 45px; word-break: break-all; }
+        #translation { font-size: 24px; color: var(--accent); font-weight: bold; margin-bottom: 10px; min-height: 30px; }
+        
+        table { width: 100%; margin-top: 20px; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; font-size: 14px; }
+        th { background: var(--primary); color: white; padding: 12px; }
+        td { border-bottom: 1px solid #eee; padding: 10px; }
+        
+        .feedback { font-weight: bold; height: 35px; margin: 15px 0; font-size: 20px; }
+        .loading-text { color: #888; font-style: italic; }
+        .btn-continue { background: var(--dark); }
+        .btn-retry { background: var(--accent); }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="start-screen">
+        <h1>🏆 英文拼字挑戰賽</h1>
+        <input type="text" id="student-class" placeholder="班級 (例如: 301)">
+        <input type="text" id="student-name" placeholder="姓名">
+        <div>
+            <button onclick="startFirstQuiz('hint')">模式一：有提示</button>
+            <button onclick="startFirstQuiz('pure')">模式二：純聽力</button>
+        </div>
+        <div id="leaderboard-area" class="loading-text">載入排行榜中...</div>
+    </div>
+
+    <div id="quiz-screen" class="hidden">
+        <h3 id="progress">準備中...</h3>
+        <div id="translation"></div>
+        <div id="hint-text" class="hint"></div>
+        <button id="audio-btn" onclick="playAudio()">🔊 播放美式發音</button>
+        <br>
+        <input type="text" id="answer-input" placeholder="請拼字..." autocomplete="off">
+        <div id="feedback" class="feedback"></div>
+        <button onclick="checkAnswer()" style="background: var(--success);">確認送出</button>
+    </div>
+
+    <div id="result-screen" class="hidden">
+        <h2>🎉 測驗完成！</h2>
+        <p id="final-score" style="font-size: 20px; font-weight: bold;"></p>
+        <p id="pool-info" style="color: #666;"></p>
+        <button id="continue-btn" onclick="continueNewQuiz()" class="hidden btn-continue">🎯 繼續挑戰新單字</button>
+        <button id="retry-btn" onclick="retakeErrors()" class="hidden btn-retry">💪 錯題重練</button>
+        <button onclick="location.reload()">回首頁</button>
+    </div>
+</div>
+
+<script>
+    // ⚠️ 請務必替換為您的 GAS URL
+    const GAS_URL = "https://script.google.com/macros/s/AKfycbxTH_vQmAdJiRUukfdTs_U5xKaqi82W_t4DWXbyRLlETyC1Td4YsWNE1BjMkKQxdDM/exec";
+
+    let allPool = [], quizData = [], currentIndex = 0, score = 0, startTime;
+    let studentName, studentClass, mode;
+    let wrongWords = []; // 這裡是持久錯題池
+
+    window.onload = () => {
+        if (GAS_URL.includes("請在此貼入")) {
+            document.getElementById('leaderboard-area').innerHTML = "<b style='color:red'>尚未設定 GAS_URL！</b>";
+            return;
+        }
+        loadLeaderboard();
+        document.getElementById('answer-input').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') checkAnswer();
+        });
+    };
+
+    function loadLeaderboard() {
+        fetch(`${GAS_URL}?action=getLeaderboard`)
+            .then(res => res.json())
+            .then(showLeaderboard)
+            .catch(() => { document.getElementById('leaderboard-area').innerText = "尚無排名資料"; });
+    }
+
+    function startFirstQuiz(m) {
+        studentClass = document.getElementById("student-class").value.trim();
+        studentName = document.getElementById("student-name").value.trim();
+        if (!studentClass || !studentName) return alert("請輸入班級與姓名");
+        
+        mode = m;
+        document.getElementById("start-screen").classList.add("hidden");
+        document.getElementById("quiz-screen").classList.remove("hidden");
+        document.getElementById("progress").innerText = "正在連線抓取題庫...";
+
+        fetch(`${GAS_URL}?action=getQuiz`)
+            .then(res => res.json())
+            .then(data => {
+                allPool = data; 
+                allPool.sort(() => Math.random() - 0.5); // 初始全體打亂
+                setupNextBatch();
+            })
+            .catch(err => alert("連線失敗，請檢查 GAS 權限"));
+    }
+
+    function setupNextBatch() {
+        if (allPool.length === 0) return alert("沒有新單字了！請練習錯題或回首頁。");
+        
+        quizData = allPool.splice(0, 20); // 從總池切出 20 題
+        currentIndex = 0; score = 0; startTime = Date.now();
+        
+        document.getElementById("result-screen").classList.add("hidden");
+        document.getElementById("quiz-screen").classList.remove("hidden");
+        showQuestion();
+    }
+
+    function continueNewQuiz() {
+        setupNextBatch();
+    }
+
+    function showQuestion() {
+        if (currentIndex >= quizData.length) return finishQuiz();
+        
+        const q = quizData[currentIndex];
+        const word = q[0];
+        const translation = q[1];
+        
+        document.getElementById("progress").innerText = `第 ${currentIndex + 1} / ${quizData.length} 題`;
+        document.getElementById("answer-input").value = "";
+        document.getElementById("answer-input").focus();
+        document.getElementById("feedback").innerText = "";
+        
+        // 核心邏輯：生成底線，保留標點與空格
+        const generateHint = (w, isHintMode) => {
+            let hint = "";
+            for (let i = 0; i < w.length; i++) {
+                const char = w[i];
+                // 如果是非字母字元 (空格, -, ', !, 等)，直接顯示
+                if (/[^a-zA-Z]/.test(char)) {
+                    hint += (char === " " ? "&nbsp;&nbsp;" : char) + " ";
+                } 
+                // 模式一且長度足夠：顯示首尾
+                else if (isHintMode && w.replace(/[^a-zA-Z]/g, "").length >= 3) {
+                    if (i === 0 || i === w.length - 1) {
+                        hint += char + " ";
+                    } else {
+                        hint += "_ ";
+                    }
+                } 
+                else {
+                    hint += "_ ";
+                }
+            }
+            return hint.trim();
+        };
+
+        if (mode === "hint") {
+            document.getElementById("translation").innerText = translation;
+            document.getElementById("hint-text").innerHTML = generateHint(word, true);
+        } else {
+            document.getElementById("translation").innerText = "";
+            document.getElementById("hint-text").innerHTML = generateHint(word, false);
+        }
+        
+        setTimeout(playAudio, 300);
+    }
+
+    function playAudio() {
+        if (!quizData[currentIndex]) return;
+        const word = quizData[currentIndex][0];
+        const audioUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(word)}&tl=en-us&client=tw-ob&ttsspeed=1`;
+        new Audio(audioUrl).play().catch(() => {
+            document.getElementById("feedback").innerText = "📢 請按發音按鈕";
+        });
+    }
+
+    function checkAnswer() {
+        const userAns = document.getElementById("answer-input").value.trim().toLowerCase();
+        const correctAns = quizData[currentIndex][0].toLowerCase();
+        const fb = document.getElementById("feedback");
+        
+        if (userAns === correctAns) {
+            fb.style.color = "#2ecc71";
+            fb.innerText = "✨ Correct!";
+            score += 10;
+            // 如果這題原本在錯題池，答對了之後在下一輪重練就不會出現
+            setTimeout(() => { currentIndex++; showQuestion(); }, 800);
+        } else {
+            fb.style.color = "#e74c3c";
+            fb.innerText = `❌ Answer: ${quizData[currentIndex][0]}`;
+            
+            // 答錯，加入持久錯題池 (不重複加入)
+            const exists = wrongWords.some(item => item[0] === quizData[currentIndex][0]);
+            if (!exists) {
+                wrongWords.push([...quizData[currentIndex]]); 
+            }
+            
+            setTimeout(() => { currentIndex++; showQuestion(); }, 2000);
+        }
+    }
+
+    function finishQuiz() {
+        const timeUsed = Math.floor((Date.now() - startTime) / 1000);
+        document.getElementById("quiz-screen").classList.add("hidden");
+        document.getElementById("result-screen").classList.remove("hidden");
+        document.getElementById("final-score").innerText = `得分：${score} | 耗時：${timeUsed} 秒`;
+        document.getElementById("pool-info").innerText = `剩餘未挑戰單字：${allPool.length} 個`;
+
+        // 儲存至成績單 (GAS)
+        fetch(`${GAS_URL}?action=saveScore&name=${encodeURIComponent(studentName)}&className=${encodeURIComponent(studentClass)}&mode=${mode}&score=${score}&time=${timeUsed}`);
+
+        // 紀錄錯題 Log (GAS)
+        if (wrongWords.length > 0) {
+            const errorLog = wrongWords.map(w => ({word: w[0], translation: w[1]}));
+            fetch(`${GAS_URL}?action=logError&name=${encodeURIComponent(studentName)}&className=${encodeURIComponent(studentClass)}&errors=${encodeURIComponent(JSON.stringify(errorLog))}`);
+            
+            // 顯示重練按鈕
+            document.getElementById("retry-btn").classList.remove("hidden");
+            document.getElementById("retry-btn").innerText = `💪 錯題重練 (${wrongWords.length} 題)`;
+        } else {
+            document.getElementById("retry-btn").classList.add("hidden");
+        }
+
+        // 顯示繼續挑战按鈕
+        if (allPool.length > 0) {
+            document.getElementById("continue-btn").classList.remove("hidden");
+        } else {
+            document.getElementById("continue-btn").classList.add("hidden");
+        }
+        
+        setTimeout(loadLeaderboard, 1000);
+    }
+
+    function retakeErrors() {
+        // 將錯題池轉為下一輪題目
+        quizData = [...wrongWords];
+        // 關鍵：清空錯題池，重練時若再錯才會再加回來
+        wrongWords = []; 
+        
+        currentIndex = 0; score = 0; startTime = Date.now();
+        document.getElementById("result-screen").classList.add("hidden");
+        document.getElementById("quiz-screen").classList.remove("hidden");
+        document.getElementById("retry-btn").classList.add("hidden");
+        document.getElementById("continue-btn").classList.add("hidden");
+        document.getElementById("progress").innerText = "錯題強化練習...";
+        showQuestion();
+    }
+
+    function showLeaderboard(data) {
+        if (!data || data.length === 0) return;
+        let html = "<h3>🏆 本日排行榜 (Top 10)</h3><table><thead><tr><th>班級</th><th>姓名</th><th>分數</th><th>耗時</th></tr></thead><tbody>";
+        data.forEach(r => {
+            html += `<tr><td>${r[1]}</td><td>${r[2]}</td><td>${r[4]}</td><td>${r[5]}s</td></tr>`;
+        });
+        html += "</tbody></table>";
+        document.getElementById("leaderboard-area").innerHTML = html;
+    }
+</script>
+
+</body>
+</html>
